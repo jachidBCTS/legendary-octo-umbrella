@@ -1176,6 +1176,9 @@ namespace SchoolFlow.Web.Migrations.SqlServer
                     b.Property<string>("Error")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("GroupId")
+                        .HasColumnType("int");
+
                     b.Property<bool>("IsTest")
                         .HasColumnType("bit");
 
@@ -1246,6 +1249,8 @@ namespace SchoolFlow.Web.Migrations.SqlServer
                     b.HasIndex("DefinitionId");
 
                     b.HasIndex("DepartmentId");
+
+                    b.HasIndex("GroupId");
 
                     b.HasIndex("SubmitterEmail");
 

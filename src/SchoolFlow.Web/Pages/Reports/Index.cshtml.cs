@@ -25,7 +25,10 @@ public class IndexModel : PageModel
     public sealed record WaitingRow(int RunId, string Workflow, string Step, string WaitingOn, int Days);
 
     [BindProperty(SupportsGet = true)] public string? Scope { get; set; }
-    [BindProperty(SupportsGet = true)] public int Period { get; set; } = 90;
+    /// <summary>"30", "90", "365" (days back), or queue #92's "sy"/"lsy" (this/last school year, July–June).</summary>
+    [BindProperty(SupportsGet = true)] public string? Period { get; set; }
+    /// <summary>"in the last 90 days" / "in the 2026–27 school year", for the heading.</summary>
+    public string PeriodLabel { get; private set; } = "";
     public bool CanSeeManaged { get; private set; }
     public bool CanSeeDepartment { get; private set; }
     public string ScopeLabel { get; private set; } = "";
@@ -51,11 +54,21 @@ public class IndexModel : PageModel
         if (!CanSeeManaged && !CanSeeDepartment) return Redirect("/Account/Denied");
         if (Scope is not ("managed" or "department") || (Scope == "managed" && !CanSeeManaged) || (Scope == "department" && !CanSeeDepartment))
             Scope = CanSeeManaged ? "managed" : "department";
-        if (Period is not (30 or 90 or 365)) Period = 90;
+        if (Period is not ("30" or "90" or "365" or "sy" or "lsy")) Period = "90";
         ScopeLabel = Scope == "department" ? "The departments you give final approval for" : User.IsAdmin() ? "Every request from across the district" : "The workflows you own";
 
-        var since = DateTime.UtcNow.AddDays(-Period);
-        var query = _db.Runs.AsNoTracking().Where(r => r.CreatedAt >= since && !r.IsTest);
+        DateTime since, until = DateTime.MaxValue;
+        if (SchoolYear.Range(Period, DateTime.Now) is var (fromUtc, toUtc, label))
+        {
+            (since, until) = (fromUtc, toUtc);
+            PeriodLabel = $"in the {label} school year";
+        }
+        else
+        {
+            since = DateTime.UtcNow.AddDays(-int.Parse(Period));
+            PeriodLabel = $"in the last {Period} days";
+        }
+        var query = _db.Runs.AsNoTracking().Where(r => r.CreatedAt >= since && r.CreatedAt < until && !r.IsTest);
         query = Scope == "department"
             ? query.Where(r => r.DepartmentId != null && myDepartments.Contains(r.DepartmentId.Value))
             : managed is null ? query : query.Where(r => managed.Contains(r.WorkflowId));

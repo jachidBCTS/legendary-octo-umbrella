@@ -110,7 +110,14 @@ public class RatesModel : PageModel
         label = (label ?? "").Trim();
         if (label.Length == 0 || label.Length > 200) return Flash("Give the rate a name (up to 200 characters).", false);
         if (!TryAmount(value, out var amount)) return Flash($"“{label}”: enter an amount such as 0.70 or 59.", false);
-        if (amount == rate.Value && label == rate.Label) return Flash("Nothing changed.", true);
+        if (amount == rate.Value && label == rate.Label)
+        {
+            // Queue #93: saving an unchanged rate marks it as checked for the year (System check → New school year).
+            rate.UpdatedAt = DateTime.UtcNow;
+            rate.UpdatedBy = User.Email();
+            await _db.SaveChangesAsync();
+            return Flash($"No change: “{label}” is marked as checked today.", true);
+        }
         _audit.Record(User, "rate.changed", label, amount == rate.Value ? $"Renamed from “{rate.Label}”." : $"Changed from {Show(rate.Value)} to {Show(amount)}.");
         rate.Label = label;
         rate.Value = amount;

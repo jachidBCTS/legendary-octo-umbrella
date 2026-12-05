@@ -82,6 +82,11 @@ public class ApprovalsModel : PageModel
         var runIds = tasks.Select(t => t.RunId).ToList();
         var runs = await _db.Runs.AsNoTracking().Where(r => runIds.Contains(r.Id)).Select(WorkflowRun.ListColumns).ToDictionaryAsync(r => r.Id);
         Pending = tasks.Where(t => runs.ContainsKey(t.RunId)).Select(t => (t, runs[t.RunId])).ToList();
+        // Queue #94: requests in the same group sit together, where the group's oldest waiting item is.
+        var firstAt = new Dictionary<int, int>();
+        for (var i = 0; i < Pending.Count; i++)
+            if (Pending[i].Run.GroupId is int g) firstAt.TryAdd(g, i);
+        Pending = Pending.Select((p, i) => (p, Key: p.Run.GroupId is int g ? firstAt[g] : i, i)).OrderBy(x => x.Key).ThenBy(x => x.i).Select(x => x.p).ToList();
         Stops = await Journey.CurrentStopsAsync(_db, _calendar, runs.Values.ToList());
         var since = DateTime.UtcNow.AddDays(-RecentDays);
         Decided = await _db.ApprovalTasks.AsNoTracking().Where(t => t.DecidedBy == email && (Older || t.DecidedAt >= since))

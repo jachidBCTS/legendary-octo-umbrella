@@ -26,13 +26,15 @@
 </div>
 <form method="get" class="filters">
     <input type="hidden" name="scope" value="@Model.Scope" />
+    @* Queue #91: search all time within this list (number, title, form or person). Enter searches. *@
+    <input type="search" name="q" value="@Model.Search" maxlength="100" placeholder="Search: number, title, form or person" aria-label="Search requests" />
     @if (Model.Scope == "mine")
     {
         @* Queue #33: a quick switch to what needs the person, with how many. *@
         <label class="filter-check"><input type="checkbox" name="action" value="true" checked="@Model.NeedsAction" data-autosubmit />
             Needs action@(Model.NeedsActionCount > 0 ? $" ({Model.NeedsActionCount})" : "")</label>
     }
-    <select name="period" data-autosubmit aria-label="How far back" disabled="@Model.NeedsAction">
+    <select name="period" data-autosubmit aria-label="How far back" disabled="@(Model.NeedsAction || !string.IsNullOrEmpty(Model.Search))">
         @foreach (var (value, label) in SchoolFlow.Web.Pages.Requests.IndexModel.Periods)
         {
             <option value="@value" selected="@(Model.Period == value)">@label</option>
@@ -62,7 +64,11 @@
 </form>
 @if (Model.Runs.Count == 0)
 {
-    @if (Model.NeedsAction)
+    @if (!string.IsNullOrEmpty(Model.Search))
+    {
+        <div class="empty"><p>No requests match “@Model.Search”.</p><a class="btn" href="@Model.PageUrl(1).Replace("&q=" + Uri.EscapeDataString(Model.Search), "")">Clear the search</a></div>
+    }
+    else if (Model.NeedsAction)
     {
         <div class="empty"><p>Nothing needs you right now.</p></div>
     }

@@ -53,7 +53,7 @@
             {
                 <form method="post" asp-page-handler="Retry"><button class="btn primary">Retry failed step</button></form>
             }
-            @if (!RunStatus.IsFinished(Model.Run.Status))
+            @if (!RunStatus.IsFinished(Model.Run.Status) && !Model.CanCancelApproved)
             {
                 <form method="post" asp-page-handler="Cancel" data-confirm="Cancel this request? This cannot be undone."><button class="btn danger">Cancel request</button></form>
             }
@@ -231,6 +231,48 @@
         <span>The PDF could not be saved to its network folder: @pdfProblem</span>
         <form method="post" asp-page-handler="RetryPdf"><button class="btn small">Save the PDF again</button></form>
     </div>
+}
+@if (Model.Group.Count > 0 || Model.GroupHidden > 0 || Model.CanEditGroup)
+{
+    @* Queue #94: requests that belong together (a team going to one conference), side by side. *@
+    <details class="forward share-link panel" open="@(Model.Group.Count > 0 || Model.GroupHidden > 0 ? "open" : null)">
+        <summary>@(Model.Run.GroupId is int g ? $"Group #{g}: {Model.Group.Count + Model.GroupHidden + 1} requests" : "Link with other requests")</summary>
+        @if (Model.Group.Count > 0)
+        {
+            <ul class="plain-list">
+            @foreach (var r in Model.Group)
+            {
+                var (groupLabel, groupCss) = Ui.Status(r);
+                <li><a href="/Requests/Detail/@r.Id">@r.WorkflowName #@r.Id</a>@if (r.Title.Length > 0) { <text> · @r.Title</text> } · @r.SubmitterName
+                    <span class="pill @groupCss">@groupLabel</span>@if (Model.GroupWaitingOnMe.Contains(r.Id)) { <span class="pill info">Waiting on you</span> }</li>
+            }
+            </ul>
+        }
+        @if (Model.GroupHidden > 0) { <p class="muted small">And @Model.GroupHidden more you cannot open.</p> }
+        @if (Model.CanEditGroup)
+        {
+            <form method="post" asp-page-handler="LinkGroup" class="forward-form">
+                <label class="lbl" for="group-other">Link with request number</label>
+                <input id="group-other" name="other" type="text" inputmode="numeric" required maxlength="12" placeholder="For example 412" autocomplete="off" />
+                <p class="muted small" data-tip>For requests that belong together, such as everyone going to the same conference. Approvers then see them side by side here and next to each other on their Approvals page. Each person still sees only the requests they could already open.</p>
+                <div class="actions"><button class="btn">Link</button>
+                    @if (Model.Run.GroupId is not null) { <button class="btn ghost-danger" formaction="?handler=UnlinkGroup" formnovalidate>Take this one out of the group</button> }</div>
+            </form>
+        }
+    </details>
+}
+@if (Model.CanCancelApproved)
+{
+    @* Queue #90: "the trip is off" after approval; the reason goes to everyone who acted on it. *@
+    <details class="forward share-link panel">
+        <summary>Cancel after approval</summary>
+        <form method="post" asp-page-handler="CancelApproved" class="forward-form" data-confirm="Cancel this request? Everyone who approved or worked on it will be told. This cannot be undone.">
+            <label class="lbl" for="cancel-reason">Why is it being cancelled?</label>
+            <input id="cancel-reason" name="reason" type="text" required maxlength="500" placeholder="For example: the conference was called off" />
+            <p class="muted small" data-tip>The request is kept (marked Cancelled). Everyone who approved it, worked on it or was sent it gets an email with your reason, so they can undo anything already arranged (purchase order, registration, booking). A help desk ticket is not changed.</p>
+            <div class="actions"><button class="btn danger">Cancel and tell everyone</button></div>
+        </form>
+    </details>
 }
 @if (Model.CanShareLink)
 {

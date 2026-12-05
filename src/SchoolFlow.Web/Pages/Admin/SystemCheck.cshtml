@@ -24,6 +24,22 @@
 }
 </div>
 
+@* Queue #93: things that go out of date with the school year (July–June). *@
+<h2 class="section-title">New school year</h2>
+<div class="panel check-list">
+@foreach (var light in Model.Year)
+{
+    <div class="check-row">
+        <span class="light @light.State" role="img" aria-label="@Word(light.State)"></span>
+        <div class="grow">
+            <strong>@light.Name</strong> <span class="pill tiny @(light.State == "off" ? "muted" : light.State)">@Word(light.State)</span>
+            <div class="small">@light.Text</div>
+            @if (light.Fix is not null) { <div class="small muted">What to do: @light.Fix</div> }
+        </div>
+    </div>
+}
+</div>
+
 <h2 class="section-title">Background jobs</h2>
 <p class="muted small">The site last started @Ui.When(Model.StartedUtc) (@Ui.Local(Model.StartedUtc).ToString("ddd MMM d, h:mm tt")). If that is always recent when you look, the IIS app pool is stopping when nobody uses the site, and these jobs run late: set it to <em>AlwaysRunning</em> (deploy guide).</p>
 <div class="panel check-list">

@@ -214,7 +214,7 @@ input[readonly] { background: #f3f7f4; color: var(--ink-2); }
 .filters { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
 .filters select { width: auto; max-width: 100%; flex: 0 1 auto; min-width: 0; }
 .pager { display: flex; gap: 8px; justify-content: flex-end; }
-.seg { display: inline-flex; background: #e6e8f1; border-radius: 10px; padding: 3px; }
+.seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; background: #e6e8f1; border-radius: 10px; padding: 3px; }
 .seg a { padding: 6px 14px; border-radius: 8px; color: var(--ink-2); font-weight: 600; font-size: 14px; }
 .seg a.on { background: #fff; box-shadow: var(--shadow); color: var(--ink); }
 .seg a:hover { text-decoration: none; }
@@ -1288,3 +1288,7 @@ details.panel.fold > summary:focus-visible { outline: 2px solid var(--brand); ou
 .note-who { border: 0; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
 .note-who legend { float: left; margin-right: 8px; }
 .note-who label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+
+/* #88 Replace a person: plain lists of where someone is named */
+.plain-list { margin: 4px 0 10px; padding-left: 18px; }
+.plain-list li { margin: 2px 0; overflow-wrap: anywhere; }

@@ -130,3 +130,30 @@ public sealed class SchoolCalendar
         return count;
     }
 }
+
+/// <summary>
+/// Queue #92 (feature review, Dec 5, 2026): the district's school/fiscal year runs **July 1 – June 30** (owner).
+/// Per diem rates keep the federal October–September year; this is only for reports and lists.
+/// </summary>
+public static class SchoolYear
+{
+    public const int StartMonth = 7;
+
+    /// <summary>The first day (local) of the school year that <paramref name="day"/> falls in.</summary>
+    public static DateTime StartOf(DateTime day) => new(day.Month >= StartMonth ? day.Year : day.Year - 1, StartMonth, 1);
+
+    /// <summary>"2026–27" for the year starting July 2026.</summary>
+    public static string Label(DateTime start) => $"{start.Year}–{(start.Year + 1) % 100:00}";
+
+    /// <summary>
+    /// The UTC range [from, to) for "sy" (this school year) or "lsy" (last school year), or null for anything else.
+    /// Dates are stored in UTC; the year starts at local midnight.
+    /// </summary>
+    public static (DateTime FromUtc, DateTime ToUtc, string Label)? Range(string? period, DateTime nowLocal)
+    {
+        var start = StartOf(nowLocal);
+        if (period == "lsy") start = start.AddYears(-1);
+        else if (period != "sy") return null;
+        return (start.ToUniversalTime(), start.AddYears(1).ToUniversalTime(), Label(start));
+    }
+}

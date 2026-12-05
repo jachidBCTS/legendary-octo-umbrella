@@ -31,10 +31,14 @@ public class SystemCheckModel : PageModel
     public bool Ran { get; private set; }
     public DateTime StartedUtc { get; private set; }
 
-    public void OnGet()
+    /// <summary>Queue #93: reminders for the new school year (and #88's staff-list check after "Run the checks").</summary>
+    public List<Light> Year { get; private set; } = new();
+
+    public async Task OnGetAsync(CancellationToken ct)
     {
         Connections = Settings();
         LoadJobs();
+        Year = await YearAsync(checkStaff: false, ct);
     }
 
     public async Task OnPostAsync(CancellationToken ct)
@@ -55,7 +59,76 @@ public class SystemCheckModel : PageModel
         Connections = (await Task.WhenAll(checks)).ToList();
         Connections.AddRange(Settings().Where(l => l.Name is "Sign-in (Microsoft Entra)" or "Database alert email" or "Ticket events (webhook)"));
         LoadJobs();
+        Year = await YearAsync(checkStaff: true, ct);
     }
+
+    /// <summary>
+    /// Queue #93 (feature review, Dec 5, 2026): things that go out of date with the school year (July–June).
+    /// Database only. Teams and letterheads are flagged in July–September, when staffing and boards change.
+    /// With <paramref name="checkStaff"/> (#88), people named in teams, departments, chains and workflows who are
+    /// not on the staff list are listed (one lookup each, at most 200).
+    /// </summary>
+    private async Task<List<Light>> YearAsync(bool checkStaff, CancellationToken ct)
+    {
+        var db = _services.GetRequiredService<AppDbContext>();
+        var today = DateTime.Now.Date;
+        var start = SchoolYear.StartOf(today);
+        var lights = new List<Light>();
+        var startOfYear = today.Month is >= 7 and <= 9;
+
+        // School calendar: this year's closed days, and next year's from April on.
+        var thisYear = await db.ClosedDays.AsNoTracking().CountAsync(d => d.Date >= start && d.Date < start.AddYears(1), ct);
+        var nextYear = await db.ClosedDays.AsNoTracking().CountAsync(d => d.Date >= start.AddYears(1) && d.Date < start.AddYears(2), ct);
+        const string calendarFix = "Admin → School Calendar: add the holidays and breaks from the district calendar.";
+        lights.Add(thisYear == 0
+            ? new Light("School calendar", "warn", $"No closed days for {SchoolYear.Label(start)}: reminders, escalation and due dates count holidays and breaks as school days.", calendarFix)
+            : today.Month is >= 4 and < 7 && nextYear == 0
+                ? new Light("School calendar", "warn", $"{thisYear} closed days for {SchoolYear.Label(start)}, but none yet for {SchoolYear.Label(start.AddYears(1))}.", calendarFix)
+                : new Light("School calendar", "ok", $"{thisYear} closed days for {SchoolYear.Label(start)}" + (nextYear > 0 ? $", {nextYear} for {SchoolYear.Label(start.AddYears(1))}." : ".")));
+
+        // Rates: federal per diem rates change each October 1.
+        var federalYear = new DateTime(today.Month >= 10 ? today.Year : today.Year - 1, 10, 1);
+        var rates = await db.Rates.AsNoTracking().OrderBy(r => r.Label).ToListAsync(ct);
+        var stale = rates.Where(r => Ui.Local(r.UpdatedAt) < federalYear).Select(r => r.Label.Length > 0 ? r.Label : r.Key).ToList();
+        lights.Add(rates.Count == 0 ? new Light("Rates", "off", "No rates are set.")
+            : stale.Count == 0 ? new Light("Rates", "ok", $"Every rate was checked or changed since {federalYear:MMM d, yyyy}.")
+            : new Light("Rates", "warn", $"Not changed since before {federalYear:MMM d, yyyy}, when federal per diem rates change: {Few(stale)}.",
+                "Admin → Rates: check each one against this year's figures and save it (saving an unchanged rate marks it checked)."));
+
+        // Teams and letterheads: staffing and boards change over the summer.
+        var teams = await db.Teams.AsNoTracking().OrderBy(t => t.Name).Select(t => new { t.Name, t.UpdatedAt }).ToListAsync(ct);
+        var oldTeams = teams.Where(t => Ui.Local(t.UpdatedAt) < start).Select(t => t.Name).ToList();
+        lights.Add(teams.Count == 0 ? new Light("Teams", "off", "No teams yet.")
+            : oldTeams.Count == 0 ? new Light("Teams", "ok", $"Every team was changed in {SchoolYear.Label(start)}.")
+            : new Light("Teams", startOfYear ? "warn" : "ok", $"Not changed since before July 1: {Few(oldTeams)}.",
+                startOfYear ? "Admin → Teams: check the members after this year's staffing changes (or use Admin → Replace a Person)." : null));
+        var heads = await db.Letterheads.AsNoTracking().OrderBy(l => l.Name).Select(l => new { l.Name, l.UpdatedAt }).ToListAsync(ct);
+        var oldHeads = heads.Where(l => Ui.Local(l.UpdatedAt) < start).Select(l => l.Name).ToList();
+        lights.Add(heads.Count == 0 ? new Light("Letterheads", "off", "No letterheads uploaded.")
+            : oldHeads.Count == 0 ? new Light("Letterheads", "ok", $"Every letterhead was updated in {SchoolYear.Label(start)}.")
+            : new Light("Letterheads", startOfYear ? "warn" : "ok", $"Not updated since before July 1: {Few(oldHeads)}.",
+                startOfYear ? "Admin → Letterheads: check board members' and administrators' names, and upload a new file where they changed." : null));
+
+        // #88: people named in the setup who are no longer on the staff list.
+        var staff = _services.GetRequiredService<IStaffDirectory>();
+        if (!staff.IsConfigured) lights.Add(new Light("People named in the setup", "off", "The staff list is not set up, so names cannot be checked."));
+        else if (!checkStaff) lights.Add(new Light("People named in the setup", "off", "Run the checks to compare the people named in teams, departments, approval chains and workflows with the staff list."));
+        else
+        {
+            var named = await _services.GetRequiredService<PersonReplace>().NamedPeopleAsync(ct);
+            var missing = new List<string>();
+            foreach (var (email, where) in named.OrderBy(kv => kv.Key).Take(200))
+                if ((await staff.FindByEmailAsync(email, ct)).Count == 0) missing.Add($"{email} ({string.Join(", ", where.Take(3))}{(where.Count > 3 ? ", …" : "")})");
+            lights.Add(missing.Count == 0
+                ? new Light("People named in the setup", "ok", $"All {Math.Min(named.Count, 200)} people named in teams, departments, approval chains and workflows are on the staff list.")
+                : new Light("People named in the setup", "warn", $"Not on the staff list: {Few(missing, 8)}.",
+                    "If they left or changed role, use Admin → Replace a Person. Shared addresses (such as a business office mailbox) are fine to leave."));
+        }
+        return lights;
+    }
+
+    private static string Few(List<string> items, int max = 6) =>
+        string.Join(", ", items.Take(max)) + (items.Count > max ? $" and {items.Count - max} more" : "");
 
     private void LoadJobs()
     {

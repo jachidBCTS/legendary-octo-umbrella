@@ -240,6 +240,7 @@ builder.Services.AddHostedService<RetentionWorker>();
 
 builder.Services.AddSingleton<DefinitionStore>();
 builder.Services.AddScoped<RunService>();
+builder.Services.AddScoped<PersonReplace>();
 builder.Services.AddRazorPages(options =>
 {
     // Workflow owners need not hold the Builder role: each page and API call checks ownership itself.

@@ -72,6 +72,15 @@ public class DetailModel : PageModel
     public List<ApprovalTask> Decisions { get; private set; } = new();
     /// <summary>The requester may take the request back while it is still waiting for approval or for their own changes.</summary>
     public bool CanWithdraw { get; private set; }
+    /// <summary>Queue #90: the requester or a manager may cancel an approved request ("the trip is off"), with a reason.</summary>
+    public bool CanCancelApproved { get; private set; }
+    /// <summary>Queue #94: the other requests in this one's group that this person may open (others are only counted).</summary>
+    public List<WorkflowRun> Group { get; private set; } = new();
+    public int GroupHidden { get; private set; }
+    /// <summary>Requests in the group with a step waiting on this person.</summary>
+    public HashSet<int> GroupWaitingOnMe { get; private set; } = new();
+    /// <summary>Queue #94: the requester or a manager may link this request with others, or take it out of its group.</summary>
+    public bool CanEditGroup { get; private set; }
     /// <summary>An approver sent it back and this is the requester: they can edit and resubmit.</summary>
     public bool CanRevise { get; private set; }
     /// <summary>What the approver asked to be changed, when the request has been sent back.</summary>
@@ -135,7 +144,21 @@ public class DetailModel : PageModel
         Decisions = tasks.Where(t => t.Status is ApprovalStatus.Approved or ApprovalStatus.Rejected or ApprovalStatus.Returned).OrderBy(t => t.Id).ToList();
         var isSubmitter = email.Length > 0 && run.SubmitterEmail == email;
         CanWithdraw = isSubmitter && run.Status is RunStatus.WaitingApproval or RunStatus.ChangesRequested;
+        CanCancelApproved = (isSubmitter || CanManage) && RunService.CanCancelAfterApproval(run.Status);
         CanRevise = isSubmitter && run.Status == RunStatus.ChangesRequested;
+        CanEditGroup = (isSubmitter || CanManage) && !run.IsTest;
+        if (run.GroupId is int group)
+        {
+            var others = await _db.Runs.AsNoTracking().Where(r => r.GroupId == group && r.Id != id && !r.IsTest).OrderBy(r => r.Id)
+                .Take(RunService.MaxGroupSize).Select(WorkflowRun.ListColumns).ToListAsync();
+            foreach (var other in others)
+                if (await _access.CanViewRunAsync(User, other)) Group.Add(other);
+                else GroupHidden++;
+            var ids = Group.Select(r => r.Id).ToList();
+            var needle = ";" + email + ";";
+            GroupWaitingOnMe = (await _db.ApprovalTasks.AsNoTracking().Where(t => ids.Contains(t.RunId) && t.Status == ApprovalStatus.Pending
+                && email != "" && (t.Assignees.Contains(needle) || t.Extra.Contains(needle))).Select(t => t.RunId).ToListAsync()).ToHashSet();
+        }
         if (run.Status == RunStatus.ChangesRequested)
             ReturnedBy = tasks.Where(t => t.Status == ApprovalStatus.Returned).OrderByDescending(t => t.Id).FirstOrDefault();
         Events = await _db.RunEvents.AsNoTracking().Where(e => e.RunId == id).OrderBy(e => e.At).ThenBy(e => e.Id).ToListAsync();
@@ -406,6 +429,43 @@ public class DetailModel : PageModel
         await _db.SaveChangesAsync(ct);
         Flash(await _runs.RetryAsync(id, ct), "Retried.");
         return RedirectToPage(new { id });
+    }
+
+    public async Task<IActionResult> OnPostCancelApprovedAsync(int id, string? reason, CancellationToken ct)
+    {
+        var run = await _db.Runs.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
+        var email = User.Email();
+        if (run is null || !((run.SubmitterEmail == email && email.Length > 0) || await _access.CanManageRunAsync(User, run, ct))) return NotFound();
+        Flash(await _runs.CancelAfterApprovalAsync(id, email, User.DisplayName(), reason, ct), "Request cancelled. Everyone who worked on it has been told.");
+        return RedirectToPage(new { id });
+    }
+
+    public async Task<IActionResult> OnPostLinkGroupAsync(int id, string? other, CancellationToken ct)
+    {
+        if (await RunICanChangeAsync(id, ct) is null) return NotFound();
+        if (!int.TryParse((other ?? "").Trim().TrimStart('#'), out var otherId) || otherId <= 0)
+        {
+            Flash(Services.ActionResult.Fail("Enter the other request's number, for example 412."), "");
+            return RedirectToPage(new { id });
+        }
+        Flash(await _runs.LinkGroupAsync(id, otherId, User.DisplayName(), ct), $"Linked with #{otherId}.");
+        return RedirectToPage(new { id });
+    }
+
+    public async Task<IActionResult> OnPostUnlinkGroupAsync(int id, CancellationToken ct)
+    {
+        if (await RunICanChangeAsync(id, ct) is null) return NotFound();
+        Flash(await _runs.UnlinkGroupAsync(id, User.DisplayName(), ct), "Taken out of the group.");
+        return RedirectToPage(new { id });
+    }
+
+    /// <summary>Queue #94: the request, if this person is its requester or manages it (else null → 404).</summary>
+    private async Task<WorkflowRun?> RunICanChangeAsync(int id, CancellationToken ct)
+    {
+        var run = await _db.Runs.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id, ct);
+        var email = User.Email();
+        if (run is null || run.IsTest) return null;
+        return (run.SubmitterEmail == email && email.Length > 0) || await _access.CanManageRunAsync(User, run, ct) ? run : null;
     }
 
     public async Task<IActionResult> OnPostCancelAsync(int id, CancellationToken ct)

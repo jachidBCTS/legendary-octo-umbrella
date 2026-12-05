@@ -35,10 +35,23 @@ public class IndexModel : PageModel
     [BindProperty(SupportsGet = true)] public string? Period { get; set; }
     /// <summary>Queue #33: on "Mine", only requests waiting on the person (sent back to them, or a task of theirs on it).</summary>
     [BindProperty(SupportsGet = true, Name = "action")] public bool NeedsAction { get; set; }
+    /// <summary>
+    /// Queue #91 (feature review, Dec 5, 2026): search by request number ("412" or "#412"), title, form or person.
+    /// Only within the requests this scope already shows, and across all time (the period is ignored).
+    /// </summary>
+    [BindProperty(SupportsGet = true, Name = "q")] public string? Search { get; set; }
     /// <summary>How many of the person's own requests need them, for the filter's label.</summary>
     public int NeedsActionCount { get; private set; }
-    public static readonly (string Value, string Label)[] Periods =
-        { ("30", "Last 30 days"), ("90", "Last 90 days"), ("365", "Last year"), ("all", "All time") };
+    /// <summary>Queue #92: "sy"/"lsy" = submitted this/last school year (July–June); the others count the last activity.</summary>
+    public static (string Value, string Label)[] Periods
+    {
+        get
+        {
+            var start = SchoolYear.StartOf(DateTime.Now);
+            return new[] { ("30", "Last 30 days"), ("90", "Last 90 days"), ("365", "Last year"),
+                ("sy", $"This school year ({SchoolYear.Label(start)})"), ("lsy", $"Last school year ({SchoolYear.Label(start.AddYears(-1))})"), ("all", "All time") };
+        }
+    }
     /// <summary>Workflows that have requests in the current view, for the filter.</summary>
     public List<(int Id, string Name)> Workflows { get; private set; } = new();
     [BindProperty(SupportsGet = true, Name = "p")] public int PageNumber { get; set; } = 1;
@@ -53,7 +66,7 @@ public class IndexModel : PageModel
     public bool ShowsOthers => Scope is "managed" or "department";
 
     public string PageUrl(int page) =>
-        $"/Requests?p={page}&scope={Scope}&period={Period}{(NeedsAction ? "&action=true" : "")}{(string.IsNullOrEmpty(Status) ? "" : "&status=" + Uri.EscapeDataString(Status))}{(Department is int d ? "&department=" + d : "")}{(Workflow is int w ? "&workflow=" + w : "")}";
+        $"/Requests?p={page}&scope={Scope}&period={Period}{(NeedsAction ? "&action=true" : "")}{(string.IsNullOrEmpty(Status) ? "" : "&status=" + Uri.EscapeDataString(Status))}{(Department is int d ? "&department=" + d : "")}{(Workflow is int w ? "&workflow=" + w : "")}{(string.IsNullOrWhiteSpace(Search) ? "" : "&q=" + Uri.EscapeDataString(Search.Trim()))}";
 
     public string ExportUrl => PageUrl(1).Replace("/Requests?", "/Requests?handler=Export&");
 
@@ -114,6 +127,21 @@ public class IndexModel : PageModel
             $"schoolflow-requests-{DateTime.Now:yyyy-MM-dd}.csv");
     }
 
+    /// <summary>Queue #91: a number finds that request; words must each appear in the title, form, requester's name or email.</summary>
+    public static IQueryable<WorkflowRun> ApplySearch(IQueryable<WorkflowRun> query, string search)
+    {
+        var number = search.TrimStart('#');
+        if (int.TryParse(number, out var id) && id > 0) return query.Where(r => r.Id == id);
+        foreach (var word in search.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(5))
+        {
+            // LIKE wildcards in what was typed are matched literally.
+            var pattern = "%" + word.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + "%";
+            query = query.Where(r => EF.Functions.Like(r.Title, pattern, "\\") || EF.Functions.Like(r.WorkflowName, pattern, "\\")
+                || EF.Functions.Like(r.SubmitterName, pattern, "\\") || EF.Functions.Like(r.SubmitterEmail, pattern, "\\"));
+        }
+        return query;
+    }
+
     /// <summary>The requests this person may see in the chosen scope, with the page's filters applied.</summary>
     private async Task<IQueryable<WorkflowRun>> FilteredAsync()
     {
@@ -153,8 +181,14 @@ public class IndexModel : PageModel
         else NeedsAction = false;
 
         // Queue #33: the last 30 days by default. Something still in progress is never hidden.
-        if (Period is not ("30" or "90" or "365" or "all")) Period = "30";
-        if (Period != "all" && !NeedsAction)
+        if (Period is not ("30" or "90" or "365" or "sy" or "lsy" or "all")) Period = "30";
+        Search = Search?.Trim();
+        if (Search?.Length > 100) Search = Search[..100];
+        var searching = !string.IsNullOrEmpty(Search);
+        if (searching) query = ApplySearch(query, Search!);
+        if (SchoolYear.Range(Period, DateTime.Now) is var (fromUtc, toUtc, _) && !NeedsAction && !searching)
+            query = query.Where(r => r.CreatedAt >= fromUtc && r.CreatedAt < toUtc);
+        else if (Period is "30" or "90" or "365" && !NeedsAction && !searching)
         {
             var since = DateTime.UtcNow.AddDays(-int.Parse(Period));
             query = query.Where(r => r.UpdatedAt >= since || r.Status == RunStatus.Running || r.Status == RunStatus.WaitingApproval

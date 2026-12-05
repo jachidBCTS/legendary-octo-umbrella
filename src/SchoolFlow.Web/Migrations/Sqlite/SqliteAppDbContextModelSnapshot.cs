@@ -1121,6 +1121,9 @@ namespace SchoolFlow.Web.Migrations.Sqlite
                     b.Property<string>("Error")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("GroupId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsTest")
                         .HasColumnType("INTEGER");
 
@@ -1191,6 +1194,8 @@ namespace SchoolFlow.Web.Migrations.Sqlite
                     b.HasIndex("DefinitionId");
 
                     b.HasIndex("DepartmentId");
+
+                    b.HasIndex("GroupId");
 
                     b.HasIndex("SubmitterEmail");
 

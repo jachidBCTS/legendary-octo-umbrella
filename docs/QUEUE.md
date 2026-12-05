@@ -13,6 +13,8 @@ Ask clarifying questions for unclear items in ONE message before starting.
 
 One line per item; details are in `docs/NOTES.md` (search for the number).
 
+- #88–#94 From the whole-app feature review (Dec 5): replace a person, admin sets a stand-in, cancel after approval,
+  search the request list, reports by school year, new school year checklist, linked group requests.
 - #80–#87 Fixes from the #79 review (Dec 5): builder people boxes suggest staff, audit log in plain words, "Greenlight"
   wording, version bump on escalation, shutdown error handling, "Not approved by" name, broken-definition check message,
   real browser-test checks.

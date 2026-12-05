@@ -91,8 +91,13 @@ public class WorkflowRun
         Status = r.Status, CurrentNodeId = r.CurrentNodeId, SubmitterEmail = r.SubmitterEmail, SubmitterName = r.SubmitterName,
         WaitingTicketId = r.WaitingTicketId, TicketId = r.TicketId, TriggerTicketId = r.TriggerTicketId, Error = r.Error,
         DepartmentId = r.DepartmentId, DepartmentName = r.DepartmentName, CreatedAt = r.CreatedAt, UpdatedAt = r.UpdatedAt,
-        Version = r.Version, LastPolledAt = r.LastPolledAt, IsTest = r.IsTest, Title = r.Title,
+        Version = r.Version, LastPolledAt = r.LastPolledAt, IsTest = r.IsTest, Title = r.Title, GroupId = r.GroupId,
     };
+    /// <summary>
+    /// Queue #94 (feature review, Dec 5, 2026): requests that belong together (a team going to one conference)
+    /// share a group number: the number of the first request in the group. Null = not in a group.
+    /// </summary>
+    public int? GroupId { get; set; }
     /// <summary>
     /// The submitter's own short name for this request (queue #44), e.g. "NYC conference – March", so several
     /// requests of the same form can be told apart in emails and lists. Optional; blank shows just the form name.
@@ -697,6 +702,7 @@ public class AppDbContext : DbContext
         b.Entity<WorkflowRun>(e =>
         {
             e.HasIndex(x => new { x.IsTest, x.CreatedAt });
+            e.HasIndex(x => x.GroupId);                         // queue #94: the other requests in a group
             e.Property(x => x.Version).IsConcurrencyToken();
             e.Property(x => x.Status).HasMaxLength(30);
             e.Property(x => x.WorkflowName).HasMaxLength(200);

@@ -615,12 +615,14 @@ public sealed class RunService
     /// place; a workflow owner or an admin (or a stand-in, or someone it was escalated to) replaces
     /// everyone it is waiting for. Recorded on the timeline and in the audit log.
     /// </summary>
+    /// <param name="placeOf">Queue #88: an admin hands over this person's own place (someone who left or changed role).</param>
     public async Task<ActionResult> ForwardAsync(int taskId, string email, string name, bool isAdmin, bool canManage, string? to, string? note,
-        IReadOnlyList<string>? allowedDomains, CancellationToken ct)
+        IReadOnlyList<string>? allowedDomains, CancellationToken ct, string? placeOf = null)
     {
         var task = await _db.ApprovalTasks.FirstOrDefaultAsync(t => t.Id == taskId, ct);
         if (task is null || task.Status != ApprovalStatus.Pending) return ActionResult.Fail("This is no longer waiting on anyone. Refresh to see the latest.");
         if (!task.CanBeDecidedBy(email) && !isAdmin && !canManage) return ActionResult.Fail("This is not yours to pass on.");
+        if (placeOf is not null && (!isAdmin || !task.IsAssignedTo(placeOf))) return ActionResult.Fail($"{placeOf} is not asked on this step.");
         var run = await _db.Runs.FirstOrDefaultAsync(r => r.Id == task.RunId, ct);
         await _defs.FillAsync(_db, run, ct);
         if (run is null || !RunStatus.IsWaitingOnPeople(run.Status) || run.CurrentNodeId != task.NodeId)
@@ -639,7 +641,8 @@ public sealed class RunService
         var isTask = task.Kind == TaskKinds.Task;
         // The place being handed over: the person's own, or the one they stand in for. Owners, admins and
         // people it was escalated to have no place of their own, so they replace everyone.
-        var slot = task.IsAssignedTo(email) ? email.ToLowerInvariant() : task.StandsInFor(email)?.ToLowerInvariant();
+        var slot = placeOf is not null ? placeOf.Trim().ToLowerInvariant()
+            : task.IsAssignedTo(email) ? email.ToLowerInvariant() : task.StandsInFor(email)?.ToLowerInvariant();
         var ownPlace = slot is not null;
         if (ownPlace && task.HasApproved(slot!)) return ActionResult.Fail("This step has already been approved for your place, so there is nothing to pass on.");
         var before = task.AssigneeList.ToList();
@@ -1162,6 +1165,115 @@ public sealed class RunService
         return await TrySaveAsync(run, state, ct) ? new ActionResult(true, RunId: run.Id) : ActionResult.Fail("The request changed while cancelling. Refresh and try again.");
     }
 
+    /// <summary>Queue #90: set while saving a cancellation whose own email already reached the requester.</summary>
+    private bool _submitterAlreadyTold;
+
+    /// <summary>Queue #90: the statuses "Cancel after approval" applies to (approvals before it are done or it has finished).</summary>
+    public static bool CanCancelAfterApproval(string status) => status is RunStatus.WaitingTask or RunStatus.WaitingTicket or RunStatus.Completed;
+
+    /// <summary>
+    /// Queue #90 (feature review, Dec 5, 2026): "the trip is off" after approval. The requester or someone who
+    /// manages the request cancels it with a reason; everyone who acted on it, anyone still asked, and anyone it
+    /// was shared with is told. The record is kept (status Cancelled). A help desk ticket is left as it is and the
+    /// message says so. The caller checks who may cancel.
+    /// </summary>
+    public async Task<ActionResult> CancelAfterApprovalAsync(int runId, string email, string name, string? reason, CancellationToken ct)
+    {
+        var run = await _db.Runs.FirstOrDefaultAsync(r => r.Id == runId, ct);
+        await _defs.FillAsync(_db, run, ct);
+        if (run is null) return ActionResult.Fail("Request not found.");
+        if (!CanCancelAfterApproval(run.Status)) return ActionResult.Fail("This request cannot be cancelled this way now. Refresh to see where it is.");
+        reason = (reason ?? "").Trim();
+        if (reason.Length == 0) return ActionResult.Fail("Say why it is being cancelled (for example “The conference was called off”).");
+        if (reason.Length > 500) reason = reason[..500];
+        var by = string.IsNullOrWhiteSpace(name) ? email : name;
+
+        var tasks = await _db.ApprovalTasks.AsNoTracking().Where(t => t.RunId == run.Id).ToListAsync(ct);
+        var told = tasks.SelectMany(t => t.Status == ApprovalStatus.Pending
+                ? t.AssigneeList.Concat(t.StandInPairs.Select(p => p.StandIn)).Concat(t.EscalatedList)
+                : t.ApprovedByList.Append(t.DecidedBy ?? ""))
+            .Concat(run.SharedWith.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            .Append(run.SubmitterEmail)
+            .Select(e => e.Trim().ToLowerInvariant()).Where(e => e.Contains('@') && e != email.ToLowerInvariant()).Distinct().ToList();
+        var ticketNote = run.TicketId is long ticket ? $" Help desk ticket #{ticket} was not changed: close it in Freshservice if it is no longer needed." : "";
+
+        var state = await LoadAsync(run, ct);
+        state.Status = RunStatus.Cancelled;
+        state.PendingApproval = null;
+        state.WaitingTicketId = null;
+        state.NewEvents.Add(new RunEvent(DateTime.Now, null, "cancelled", $"Cancelled after approval by {by}: “{reason}”.{ticketNote}"));
+        await NotifyAsync(run, told, $"Cancelled: {run.Label}",
+            $"{by} cancelled this request after it was approved. Reason: {reason}{ticketNote} Anything arranged for it (purchase order, registration, booking) may need undoing.",
+            $"/Requests/Detail/{run.Id}", ct,
+            card: Card(run, "Cancelled", EmailTones.Grey, $"{run.Label} was cancelled",
+                $"**{by}** cancelled this request after it was approved. Anything already arranged for it (a purchase order, a registration, a booking) may need undoing.{ticketNote}",
+                "View request", "You got this because you approved, worked on or were sent this request.",
+                notes: new[] { new EmailNote("Reason", reason) }));
+        // The requester was just told (with the reason) above, or cancelled it themselves: no second "was cancelled" email.
+        _submitterAlreadyTold = true;
+        var saved = await TrySaveAsync(run, state, ct);
+        _submitterAlreadyTold = false;
+        if (!saved) return ActionResult.Fail("The request changed at the same moment. Refresh to see the latest.");
+        _db.AuditEntries.Add(new AuditEntry { At = DateTime.UtcNow, ActorEmail = email, ActorName = name, Action = "request.cancelled-after-approval",
+            Target = $"{run.WorkflowName} #{run.Id}", Detail = $"Submitted by {run.SubmitterName}. Reason: {reason}" });
+        await _db.SaveChangesAsync(ct);
+        return new ActionResult(true, RunId: run.Id);
+    }
+
+    /// <summary>Queue #94: at most this many requests in one group.</summary>
+    public const int MaxGroupSize = 40;
+
+    /// <summary>
+    /// Queue #94 (feature review, Dec 5, 2026): links this request to request #<paramref name="otherId"/> (same trip,
+    /// same purchase…), merging their groups. The caller checks the person may change <paramref name="runId"/>.
+    /// Linking shows nothing new to anyone: a group lists only the requests each viewer may already open.
+    /// </summary>
+    public async Task<ActionResult> LinkGroupAsync(int runId, int otherId, string name, CancellationToken ct)
+    {
+        if (otherId == runId) return ActionResult.Fail("Enter the number of a different request.");
+        var run = await _db.Runs.FirstOrDefaultAsync(r => r.Id == runId, ct);
+        var other = await _db.Runs.FirstOrDefaultAsync(r => r.Id == otherId, ct);
+        if (run is null) return ActionResult.Fail("Request not found.");
+        // A test request, or one that does not exist, reads the same, so numbers reveal nothing.
+        if (other is null || other.IsTest || run.IsTest) return ActionResult.Fail($"There is no request #{otherId} that can be linked.");
+        if (run.GroupId is int g0 && g0 == other.GroupId) return ActionResult.Fail($"#{otherId} is already in this group.");
+        var group = other.GroupId ?? run.GroupId ?? other.Id;
+        var moving = new List<WorkflowRun> { run, other };
+        foreach (var old in new[] { run.GroupId, other.GroupId }.OfType<int>().Distinct().Where(g => g != group))
+            moving.AddRange(await _db.Runs.Where(r => r.GroupId == old).ToListAsync(ct));
+        var size = await _db.Runs.CountAsync(r => r.GroupId == group, ct) + moving.Count(r => r.GroupId != group);
+        if (size > MaxGroupSize) return ActionResult.Fail($"A group can hold at most {MaxGroupSize} requests.");
+        var who = string.IsNullOrWhiteSpace(name) ? "someone" : name;
+        foreach (var r in moving.DistinctBy(r => r.Id).Where(r => r.GroupId != group))
+        {
+            r.GroupId = group;
+            r.Version++;
+            r.UpdatedAt = DateTime.UtcNow;
+        }
+        _db.RunEvents.Add(new RunEventRow { RunId = run.Id, At = DateTime.UtcNow, Kind = "info", Message = $"{who} linked this request with #{other.Id} (group #{group})." });
+        _db.RunEvents.Add(new RunEventRow { RunId = other.Id, At = DateTime.UtcNow, Kind = "info", Message = $"{who} linked request #{run.Id} with this one (group #{group})." });
+        try { await _db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { _db.ChangeTracker.Clear(); return ActionResult.Fail(Raced); }
+        return new ActionResult(true, RunId: run.Id);
+    }
+
+    /// <summary>Queue #94: takes this request out of its group. The caller checks the person may change it.</summary>
+    public async Task<ActionResult> UnlinkGroupAsync(int runId, string name, CancellationToken ct)
+    {
+        var run = await _db.Runs.FirstOrDefaultAsync(r => r.Id == runId, ct);
+        if (run?.GroupId is not int group) return ActionResult.Fail("This request is not in a group.");
+        run.GroupId = null;
+        run.Version++;
+        run.UpdatedAt = DateTime.UtcNow;
+        _db.RunEvents.Add(new RunEventRow { RunId = run.Id, At = DateTime.UtcNow, Kind = "info", Message = $"{(string.IsNullOrWhiteSpace(name) ? "Someone" : name)} took this request out of group #{group}." });
+        // A group of one is no group.
+        var left = await _db.Runs.Where(r => r.GroupId == group && r.Id != run.Id).ToListAsync(ct);
+        if (left.Count == 1) { left[0].GroupId = null; left[0].Version++; }
+        try { await _db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { _db.ChangeTracker.Clear(); return ActionResult.Fail(Raced); }
+        return new ActionResult(true, RunId: run.Id);
+    }
+
     // ---- Freshservice webhook --------------------------------------------------------
 
     /// <summary>
@@ -1531,6 +1643,8 @@ public sealed class RunService
                             decision is null ? "Your request was not approved. You can start a new one any time."
                                              : $"**{Values.ToText(decision.GetValueOrDefault("by"))}** decided not to approve this request. You can start a new one any time.",
                             "View request", WhySubmitter, notes: new[] { new EmailNote("Reason", comment, EmailTones.Red) }));
+                    break;
+                case RunStatus.Cancelled when _submitterAlreadyTold:
                     break;
                 case RunStatus.Cancelled:
                     await NotifyAsync(run, submitter, $"Cancelled: {label}", "Your request was cancelled.", link, ct,

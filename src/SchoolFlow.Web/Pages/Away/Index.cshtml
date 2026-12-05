@@ -48,8 +48,44 @@ else
         <tbody>
         @foreach (var d in Model.ForOthers)
         {
-            <tr><td><strong>@d.FromEmail</strong></td><td data-label="From">@d.StartsOn.ToString("MMM d, yyyy")</td><td data-label="Until">@d.EndsOn.ToString("MMM d, yyyy")</td></tr>
+            <tr><td><strong>@Model.NameOf(d.FromEmail)</strong></td><td data-label="From">@d.StartsOn.ToString("MMM d, yyyy")</td><td data-label="Until">@d.EndsOn.ToString("MMM d, yyyy")</td></tr>
         }
         </tbody>
     </table></div>
+}
+
+@if (User.IsAdmin())
+{
+    @* Queue #89 (feature review, Dec 5, 2026): someone is out without warning, so an admin names their stand-in. *@
+    <details class="panel team-card">
+        <summary><span class="team-head"><span class="team-name">Set a stand-in for someone else</span><span class="pill muted">Admin</span>@if (Model.Everyone.Count > 0) { <span class="pill ok">@Model.Everyone.Count active or upcoming</span> }</span></summary>
+        <form method="post" asp-page-handler="Add" class="dept-form">
+            <div><label class="lbl" for="for-email">Who is away</label><input id="for-email" name="forEmail" type="email" required placeholder="name@yourschool.org" autocomplete="off" data-people /></div>
+            <div><label class="lbl" for="to-other">Who can approve for them</label><input id="to-other" name="to" type="email" required placeholder="colleague@yourschool.org" autocomplete="off" data-people /></div>
+            <div><label class="lbl" for="from-other">From</label><input id="from-other" name="startsOn" type="date" required value="@DateTime.Now.ToString("yyyy-MM-dd")" /></div>
+            <div><label class="lbl" for="until-other">Until (inclusive)</label><input id="until-other" name="endsOn" type="date" required /></div>
+            <div class="dept-save"><button class="btn primary">Save</button></div>
+        </form>
+        <p class="muted small" data-tip>For someone who is out without warning (out sick). Approvals already waiting on them open to the stand-in straight away.
+            Both people are told, and it is recorded in the audit log. The person can remove it on their Away page when they are back.</p>
+        @if (Model.Everyone.Count > 0)
+        {
+            <div class="table-wrap"><table class="table stack">
+                <thead><tr><th>Away</th><th>Stand-in</th><th>From</th><th>Until</th><th></th></tr></thead>
+                <tbody>
+                @foreach (var d in Model.Everyone)
+                {
+                    <tr>
+                        <td><strong>@Model.NameOf(d.FromEmail)</strong>@if (Model.NameOf(d.FromEmail) != d.FromEmail) { <div class="muted small">@d.FromEmail</div> }</td>
+                        <td data-label="Stand-in">@Model.NameOf(d.ToEmail)@if (Model.NameOf(d.ToEmail) != d.ToEmail) { <div class="muted small">@d.ToEmail</div> }</td>
+                        <td data-label="From">@d.StartsOn.ToString("MMM d, yyyy")</td>
+                        <td data-label="Until">@d.EndsOn.ToString("MMM d, yyyy")</td>
+                        <td><form method="post" asp-page-handler="Remove"><input type="hidden" name="id" value="@d.Id" /><button class="btn small ghost-danger">Remove</button></form></td>
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        }
+        else { <p class="muted small">Nobody has a stand-in right now.</p> }
+    </details>
 }
